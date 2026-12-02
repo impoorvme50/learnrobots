@@ -10,7 +10,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from training_studio.colab import ColabBridge  # noqa: E402
+from training_studio.colab import ColabPool  # noqa: E402
 from training_studio.config import StudioError  # noqa: E402
 from training_studio.server import create_server, is_loopback  # noqa: E402
 from training_studio.service import StudioService  # noqa: E402
@@ -26,7 +26,7 @@ def main():
     parser.add_argument("--token", default=os.environ.get("STUDIO_ACCESS_TOKEN"), help="非回环监听必填；API 使用 X-Studio-Token")
     parser.add_argument("--colab", action="store_true", help="在本机演示台启用已授权的 Google Colab CLI")
     parser.add_argument("--colab-workers", type=int, default=2,
-                        help="工作台可连接的独立 Colab 运行时数量，连接时才申请 GPU（默认 2）")
+                        help="初始显示的 Colab 运行时数量，工作台中可继续添加（默认 2）")
     parser.add_argument("--open", action="store_true", help="在浏览器中打开界面")
     args = parser.parse_args()
     if not 0 <= args.port <= 65535:
@@ -35,14 +35,13 @@ def main():
         parser.error("--colab 仅支持回环地址上的本机工作台（--demo）。")
     if args.colab_workers < 1:
         parser.error("--colab-workers 至少为 1。")
-    workers = {}
+    workers = None
     service = None
     server = None
     try:
         service = StudioService(args.state_dir, args.training_root, demo=args.demo)
         if args.colab:
-            workers = {str(worker): ColabBridge(args.state_dir, worker)
-                       for worker in range(1, args.colab_workers + 1)}
+            workers = ColabPool(args.state_dir, args.colab_workers)
         server = create_server(service, args.host, args.port, token=args.token, colab_workers=workers)
         url_host = "127.0.0.1" if args.host == "0.0.0.0" else args.host
         url = f"http://{url_host}:{server.server_address[1]}"
@@ -66,8 +65,8 @@ def main():
     finally:
         if server:
             server.server_close()
-        for bridge in workers.values():
-            bridge.shutdown()
+        if workers is not None:
+            workers.shutdown()
         if service:
             service.shutdown()
 

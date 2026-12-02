@@ -204,3 +204,34 @@ test('pretrained search combines actual source and category without making recip
   assert.deepEqual(feature('filterPretrained')(models,{query:'unknown'}),[]);
   assert.equal(models.length,3);
 });
+
+test('training performance estimates current duration and a small increase for a measured GPU footprint', () => {
+  const run={mode:'real',kind:'train',recipe_id:'hd1910-flat',status:'running',
+    config:{...defaults,num_envs:3096,iterations:1000},progress:{iteration:200,total:1000},
+    metrics:Array.from({length:14},(_,iteration)=>({iteration,fps:iteration<3?100:20000}))};
+  const samples=[3500,3600,3750].map(memory=>({
+    gpus:[{utilization_pct:71,memory_used_mib:memory,memory_total_mib:15360}],
+    cpu:{utilization_pct:68},
+  }));
+  const estimate=state.trainingPerformance(run,samples);
+  assert.equal(estimate.throughput,20000);
+  assert.equal(estimate.eta,800*3096*24/20000);
+  assert.equal(estimate.peak,3750);
+  assert.equal(estimate.suggestion.numEnvs,4096);
+  assert.equal(estimate.suggestion.iterations,756);
+  assert.equal(state.trainingPerformance(run,samples.slice(0,1)).suggestion,null);
+  assert.equal(state.trainingPerformance({...run,mode:'demo'},samples),null);
+});
+
+test('measured parameter comparison uses matching runs and keeps a smaller batch when rates are close', () => {
+  const metrics=fps=>Array.from({length:10},(_,iteration)=>({iteration:iteration+10,fps}));
+  const run={mode:'real',kind:'train',recipe_id:'hd1910-flat',status:'completed',
+    config:{...defaults,num_envs:3096},metrics:metrics(20000)};
+  const other={...run,config:{...run.config,num_envs:4096},metrics:metrics(20800)};
+  const different={...run,recipe_id:'hd1910-rough',config:{...run.config,num_envs:8192},metrics:metrics(95000)};
+  assert.equal(state.trainingPerformance(run,[],[other,different]).suggestion.numEnvs,3096);
+  const faster={...other,metrics:metrics(24200)};
+  assert.equal(state.trainingPerformance(run,[],[faster,different]).suggestion.numEnvs,4096);
+  assert.equal(state.budgetDuration(800.5),'约 33 天 8 小时');
+  assert.equal(state.budgetDuration(null),'—');
+});

@@ -124,3 +124,70 @@ export function filterPretrained(models=[],{query='',category='全部',source='a
     return (category==='全部'||category===model.category)&&(source==='all'||source===model.source_kind)&&terms.every(term=>text.includes(term));
   });
 }
+
+export function budgetDuration(hours) {
+  if(!Number.isFinite(hours)||hours<0)return '—';
+  if(hours>=24)return `约 ${Math.floor(hours/24)} 天 ${Math.floor(hours%24)} 小时`;
+  if(hours<1/60)return hours===0?'0 分钟':'不足 1 分钟';
+  return '约 '+elapsed(hours*3600);
+}
+
+function median(values) {
+  const sorted=values.filter(Number.isFinite).sort((a,b)=>a-b);
+  if(!sorted.length)return null;
+  const high=Math.floor(sorted.length/2);
+  return sorted.length%2?sorted[high]:(sorted[high-1]+sorted[high])/2;
+}
+
+function steadyThroughput(run) {
+  const rows=(run.metrics||[]).filter(m=>Number.isFinite(m.fps)&&m.fps>0).slice(3).slice(-12);
+  return rows.length>=5?median(rows.map(m=>m.fps)):null;
+}
+
+export function trainingPerformance(run, samples=[], runs=[]) {
+  const config=run?.config;
+  if(run?.mode!=='real'||run.kind!=='train'||!Number.isInteger(config?.num_envs))return null;
+  const current=config.num_envs,throughput=steadyThroughput(run);
+  const active=run.status==='running';
+  const remaining=run.progress?.total-run.progress?.iteration;
+  // All built-in HD1910 runners collect 24 steps per environment per update.
+  const eta=active&&throughput&&remaining>=0?remaining*current*24/throughput:null;
+  const gpu=median(samples.map(sample=>sample.gpus?.[0]?.utilization_pct));
+  const cpu=median(samples.map(sample=>sample.cpu?.utilization_pct));
+  const memory=samples.map(sample=>sample.gpus?.[0]?.memory_used_mib).filter(Number.isFinite);
+  const peak=memory.length?Math.max(...memory):null;
+  const capacity=samples.at(-1)?.gpus?.[0]?.memory_total_mib;
+
+  const results=new Map();
+  for(const candidate of [run,...runs]){
+    const choice=candidate.config;
+    if(candidate.mode!=='real'||candidate.kind!=='train'||!['completed','running'].includes(candidate.status)||
+       candidate.recipe_id!==run.recipe_id||!Number.isInteger(choice?.num_envs)||results.has(choice.num_envs)||
+       choice.seed!==config.seed||choice.learning_rate!==config.learning_rate||
+       canonical(candidate.skill??null)!==canonical(run.skill??null)||
+       canonical(candidate.profile??null)!==canonical(run.profile??null))continue;
+    const fps=steadyThroughput(candidate);
+    if(fps)results.set(choice.num_envs,fps);
+  }
+  const ranked=[...results].map(([numEnvs,fps])=>({numEnvs,fps})).sort((a,b)=>b.fps-a.fps);
+  let suggestion=null;
+  if(ranked.length>=2){
+    // Within observed run-to-run noise, retain the smaller batch.
+    const best=ranked.filter(row=>row.fps>=ranked[0].fps*0.95).sort((a,b)=>a.numEnvs-b.numEnvs)[0];
+    suggestion={kind:'measured',numEnvs:best.numEnvs,ratio:throughput?best.fps/throughput:null};
+  }else if(active&&throughput&&samples.length>=3&&peak>0&&capacity>0&&gpu!=null&&cpu!=null){
+    const grid=current>=2048?1024:current>=512?256:4;
+    const nextGrid=(Math.floor(current/grid)+1)*grid;
+    const next=Math.min(CONFIG_FIELDS.find(field=>field.key==='num_envs').max,
+      nextGrid<=current*1.35?nextGrid:Math.floor(current*1.25/4)*4);
+    const projected=peak*next/current;
+    if(next>current&&gpu<90&&cpu<90&&projected<=capacity*0.75){
+      suggestion={kind:'probe',numEnvs:next,memoryMib:projected};
+    }
+  }
+  if(suggestion&&Number.isInteger(config.iterations)){
+    suggestion.iterations=Math.ceil(config.iterations*current/suggestion.numEnvs);
+  }
+  return {throughput,eta,gpu,cpu,peak,capacity,sampleCount:samples.length,suggestion,
+    tested:ranked.length>=2?ranked.slice(0,4):[]};
+}

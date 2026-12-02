@@ -1,6 +1,7 @@
 """Connect the local Studio to its own Google Colab runtime."""
 import http.client
 import json
+import math
 import re
 import shlex
 import shutil
@@ -10,6 +11,7 @@ import tempfile
 import threading
 import time
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .config import StudioError
@@ -248,3 +250,72 @@ class ColabBridge:
         with self.lock:
             self._closing = True
             self._close_tunnel()
+
+
+def parse_usage(output):
+    """Parse the account totals returned by the Colab CLI."""
+    fields = (
+        ("balance", r"Current balance:\s*([\d,]+(?:\.\d+)?) compute units", float),
+        ("rate_per_hour", r"Usage rate:\s*([\d,]+(?:\.\d+)?)/hr", float),
+        ("active_assignments", r"Active assignments:\s*([\d,]+)", int),
+    )
+    result = {}
+    for name, pattern, cast in fields:
+        match = re.search(rf"^{pattern}[ \t]*$", output, re.M)
+        if not match:
+            raise ValueError("无法识别 Colab CLI 的余额输出。")
+        value = cast(match[1].replace(",", ""))
+        if not math.isfinite(value):
+            raise ValueError("Colab 余额读数无效。")
+        result[name] = value
+    rate = result["rate_per_hour"]
+    result["remaining_hours"] = result["balance"] / rate if rate > 0 else None
+    return result
+
+
+class ColabPool:
+    def __init__(self, state_dir, initial_workers):
+        self.state_dir = Path(state_dir).resolve()
+        existing = {
+            int(match[1]) for path in (self.state_dir / "colab").glob("worker-*")
+            if path.is_dir() and (match := re.fullmatch(r"worker-([1-9]\d*)", path.name))
+        }
+        numbers = sorted(existing | set(range(1, initial_workers + 1)))
+        self._workers = {str(n): ColabBridge(self.state_dir, n) for n in numbers}
+        self._lock = threading.Lock()
+        self._usage_lock = threading.Lock()
+        self._usage = None
+        self._usage_error = ""
+        self._next_usage_poll = 0
+
+    def items(self):
+        with self._lock:
+            return tuple(self._workers.items())
+
+    def get(self, worker):
+        with self._lock:
+            return self._workers.get(worker)
+
+    def add(self):
+        with self._lock:
+            number = max(map(int, self._workers)) + 1
+            self._workers[str(number)] = ColabBridge(self.state_dir, number)
+            return str(number)
+
+    def usage(self):
+        # Usage is account-wide. Coalesce refreshes across all runtime tabs.
+        with self._usage_lock:
+            if time.monotonic() >= self._next_usage_poll:
+                bridge = self.get("1")
+                try:
+                    output = bridge._command([*bridge._base_command(), "usage"], "usage", timeout=8)
+                    self._usage = {**parse_usage(output), "sampled_at": datetime.now(timezone.utc).isoformat()}
+                    self._usage_error = ""
+                except (OSError, RuntimeError, ValueError):
+                    self._usage_error = "Colab 余额读取失败，请检查本机 Colab CLI 授权和连接。"
+                self._next_usage_poll = time.monotonic() + 60
+            return {"reading": self._usage, "error": self._usage_error}
+
+    def shutdown(self):
+        for _, bridge in self.items():
+            bridge.shutdown()

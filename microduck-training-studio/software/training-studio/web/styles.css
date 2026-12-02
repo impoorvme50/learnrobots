@@ -797,3 +797,12 @@ main { flex: 1; width: 100%; min-width: 0; padding: 24px; margin: 0 auto; }
 .colab-workers a { display: flex; align-items: baseline; gap: 7px; padding: 5px 9px; border: 1px solid #d8dce3; border-radius: 8px; color: inherit; text-decoration: none; font-size: 13px; }
 .colab-workers a[aria-current="true"] { background: #edf4ff; border-color: #6a9aea; }
 .colab-workers a span { color: #5b6270; font-size: 12px; }
+
+.colab-toolbar { background: var(--surface, #fff); border-bottom: 1px solid #e6e8ec; }
+.colab-workers { align-items: center; }
+.colab-workers .btn { min-height: 32px; padding: 4px 9px; font-size: 13px; }
+.colab-account { display: flex; flex-wrap: wrap; column-gap: 16px; row-gap: 5px; align-items: baseline; padding: 0 clamp(14px, 3vw, 36px) 10px; font-size: 13px; }
+.colab-account small { color: #5b6270; }
+
+.resource-performance { margin: 0 0 12px; padding: 12px 0; border-bottom: 1px solid #e6e8ec; }
+.resource-performance h3 { margin: 0 0 7px; font-size: 15px; }

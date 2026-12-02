@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+from .colab import ColabPool
 from .config import StudioError
 
 
@@ -214,7 +215,8 @@ def create_server(service, host="127.0.0.1", port=8093, *, web_root=None, shared
 
         def _dispatch(self):
             parsed = urlsplit(self.path)
-            worker_page = parsed.path == "/" and parsed.query.startswith("worker=") and parsed.query[7:] in workers
+            worker_page = (parsed.path == "/" and parsed.query.startswith("worker=")
+                           and workers.get(parsed.query[7:]) is not None)
             if parsed.scheme or parsed.netloc or (parsed.query and not worker_page):
                 raise StudioError("请求路径无效")
             path = unquote(parsed.path)
@@ -224,9 +226,16 @@ def create_server(service, host="127.0.0.1", port=8093, *, web_root=None, shared
             self._check_request(api)
             method = self.command
             if api and workers:
-                if path == "/api/colab/workers" and method in ("GET", "HEAD"):
-                    return self._json(200, {"workers": [{"id": worker, **bridge.status()}
-                                                        for worker, bridge in workers.items()]})
+                if path == "/api/colab/workers":
+                    if method in ("GET", "HEAD"):
+                        return self._json(200, {"can_add": isinstance(workers, ColabPool),
+                                                "workers": [{"id": worker, **bridge.status()}
+                                                            for worker, bridge in workers.items()]})
+                    if method == "POST" and isinstance(workers, ColabPool) and self._payload() == {}:
+                        return self._json(201, {"id": workers.add()})
+                    raise StudioError("不支持的运行时操作。", 400)
+                if path == "/api/colab/usage" and method in ("GET", "HEAD") and isinstance(workers, ColabPool):
+                    return self._json(200, workers.usage())
                 worker = self.headers.get("X-Studio-Colab-Worker", "1")
                 colab = workers.get(worker)
                 if colab is None:

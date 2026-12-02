@@ -4,34 +4,73 @@ import {Overview,RunView,Experiments,Models,Environment,ColabEnvironment,Compare
 import {NewRun} from './newrun.js';
 import {ActionLab} from './actionlab.js';
 import {request,colabWorker} from './client.js';
+import {dateText,formatNumber,budgetDuration} from './state.js';
 
 const NAV=[{id:'workspace',icon:'grid',label:'训练工作台'},{id:'actions',icon:'balance',label:'动作实验室'},{id:'experiments',icon:'flask',label:'我的实验'},{id:'models',icon:'box',label:'模型与成果'},{id:'environment',icon:'chip',label:'计算环境'}];
 function locationState(){const p=location.hash.replace(/^#\/?/,'').split('/');if(p[0]==='runs'){try{return {route:'workspace',id:decodeURIComponent(p[1]||'')};}catch{return {route:'workspace',id:null};}}return {route:NAV.some(n=>n.id===p[0])?p[0]:'workspace',id:null};}
-function ColabWorkers({workers}) {
-  if(workers.length<2)return null;
+function ColabWorkers({workers, canAdd}) {
+  const [pending,setPending]=useState(false),[error,setError]=useState(''),[usage,setUsage]=useState(null);
+  useEffect(()=>{
+    if(!canAdd)return;
+    let live=true,timer;
+    async function poll(){
+      try{
+        const next=await request('/api/colab/usage');
+        if(live)setUsage(next);
+      }catch(e){
+        if(live)setUsage(previous=>({...previous,error:e.message}));
+      }finally{
+        if(live)timer=setTimeout(poll,60000);
+      }
+    }
+    poll();
+    return()=>{live=false;clearTimeout(timer);};
+  },[canAdd]);
+  if(!canAdd&&workers.length<2)return null;
   const labels={idle:'待连接',connecting:'连接中',ready:'已连接',releasing:'释放中',error:'需重连'};
-  return html`<nav class="colab-workers" aria-label="Colab 运行时">
-    ${workers.map(worker=>{
-      const selected=worker.id===colabWorker;
-      const target=worker.phase==='ready'?'experiments':'environment';
-      const url='/?worker='+encodeURIComponent(worker.id)+'#/'+target;
-      return html`<a href=${url} aria-current=${selected?'true':undefined} key=${worker.id}>
-        <b>Colab ${worker.id}</b><span>${worker.phase==='ready'&&worker.gpu?worker.gpu:labels[worker.phase]}</span>
-      </a>`;
-    })}
-  </nav>`;
+  const add=async()=>{
+    setPending(true);setError('');
+    try{
+      const {id}=await request('/api/colab/workers',{method:'POST',body:{}});
+      location.assign('/?worker='+encodeURIComponent(id)+'#/environment');
+    }catch(e){setError(e.message);setPending(false);}
+  };
+  const budget=usage?.reading;
+  return html`<section class="colab-toolbar">
+    <nav class="colab-workers" aria-label="Colab 运行时">
+      ${workers.map(worker=>{
+        const selected=worker.id===colabWorker;
+        const target=worker.phase==='ready'?'experiments':'environment';
+        const url='/?worker='+encodeURIComponent(worker.id)+'#/'+target;
+        return html`<a href=${url} aria-current=${selected?'true':undefined} key=${worker.id}>
+          <b>Colab ${worker.id}</b><span>${worker.phase==='ready'&&worker.gpu?worker.gpu:labels[worker.phase]}</span>
+        </a>`;
+      })}
+      ${canAdd&&html`<button class="btn" disabled=${pending} onClick=${add}><${Icon} name="plus" size=${15}/>新增 Colab 运行时</button>`}
+      ${error&&html`<small role="alert">${error}</small>`}
+    </nav>
+    ${canAdd&&html`<div class="colab-account" aria-label="Colab 计算单元">
+      ${budget?html`
+        <span>余额 <b>${formatNumber(budget.balance,2)} CU</b></span>
+        <span>账号用量 <b>${formatNumber(budget.rate_per_hour,2)} CU/小时</b></span>
+        <span title="按当前账号总速率折算。Colab 另有单次会话时限。">预计余额可用 <b>${budget.rate_per_hour===0?'暂无消耗':budgetDuration(budget.remaining_hours)}</b></span>
+        <small>${formatNumber(budget.active_assignments,0)} 个已分配运行时 · ${dateText(budget.sampled_at)} · ${usage.error?'上次成功读数':'按当前账号速率估算'}</small>
+      `:html`<small>${usage?.error||'正在读取 Colab 计算单元'}</small>`}
+      ${budget&&usage.error&&html`<small role="status">${usage.error}</small>`}
+    </div>`}
+  </section>`;
 }
 
 function App(){
   const initial=locationState(),[route,setRoute]=useState(initial.route),[selectedId,setSelectedId]=useState(initial.id),[state,setState]=useState(null),[detail,setDetail]=useState(null),[error,setError]=useState(''),[connected,setConnected]=useState(false),[drawer,setDrawer]=useState(null),[compare,setCompare]=useState(null),[busy,setBusy]=useState(''),[toast,setToast]=useState(null),[auth,setAuth]=useState(false),[access,setAccess]=useState(''),[authError,setAuthError]=useState('');
-  const [workers,setWorkers]=useState([]);
+  const [pool,setPool]=useState({workers:[]}),workers=pool.workers;
   const revision=useRef(0),lastGood=useRef(0),lastBackend=useRef(null);
   useEffect(()=>{
     let live=true,timer;
     async function pollWorkers(){
       try{
         const data=await request('/api/colab/workers');
-        if(live){setWorkers(data.workers);timer=setTimeout(pollWorkers,4000);}
+        if(live){setPool(data);timer=setTimeout(pollWorkers,4000);}
       }catch(e){
         if(live&&e.status!==404)timer=setTimeout(pollWorkers,4000);
       }
@@ -55,7 +94,7 @@ function App(){
     <aside class="sidebar"><a class="brand" href="#/workspace" onClick=${()=>navigate('workspace')}><img src="/duck.svg" width="26" height="26" alt=""/><span>Studio<small>训练</small></span></a><nav aria-label="主导航">${NAV.map(n=>html`<button class=${'nav-item '+(route===n.id?'active':'')} aria-current=${route===n.id?'page':undefined} onClick=${()=>navigate(n.id)}><span>${n.label}</span>${n.id==='experiments'&&state?.runs?.length>0&&html`<span class="nav-count">${state.runs.length}</span>`}</button>`)}</nav><div class="sidebar-bottom"><div class="execution-host"><span class=${'host-light '+(connected?'online':'')}/><span><b>${state?.mode==='demo'?'本机演示服务':execution==='colab'?(workers.length>1?'Google Colab '+colabWorker:'Google Colab'):'训练执行端'}</b><small>${connected?'已连接 · 任务独立运行':'正在连接服务…'}</small></span></div><a class="help-link" href="/guide.html" target="_blank" rel="noopener noreferrer">自定义动作训练指南<${Icon} name="file" size=${14}/></a><button class="help-link" onClick=${()=>navigate('environment')}>环境与使用说明<${Icon} name="chevron" size=${14}/></button></div></aside>
     <nav class="tabbar" aria-label="手机导航">${NAV.map(n=>html`<button class=${route===n.id?'active':''} aria-current=${route===n.id?'page':undefined} onClick=${()=>navigate(n.id)}>${n.label}</button>`)}</nav>
     <div class="main-shell"><header class="topbar"><div class="breadcrumb"><span>Microduck</span><span class="crumb-slash">/</span><b>${label}</b></div><div class="topbar-right"><span class=${'connection '+(connected?'':'offline')}><i/>${connected?'服务已连接':'连接中'}</span>${state&&html`<${Badge} tone=${state.mode==='demo'?'amber':'green'}>${state.mode==='demo'?'演示环境':execution==='colab'?'Colab GPU':'GPU 训练环境'}<//>`}</div></header>
-    <${ColabWorkers} workers=${workers}/>
+    <${ColabWorkers} workers=${workers} canAdd=${pool.can_add}/>
     ${state?.mode==='demo'&&html`<div class="demo-banner"><span><${Icon} name="info" size=${16}/><b>正在体验演示模式</b><span class="demo-banner-detail">流程可操作 · 指标与动作均为示意 · 不执行 GPU 训练</span></span><button onClick=${()=>navigate('environment')}>连接真实训练环境<${Icon} name="arrow" size=${14}/></button></div>`}
     ${error&&state&&html`<div class="connection-banner" role="status"><${Icon} name="alert" size=${16}/>与服务的连接暂时中断，正在自动重连。${lastGood.current&&html`<span>页面保留上次收到的状态。</span>`}</div>`}
     <main id="main-content">${!state&&route==='environment'&&workers.length?html`<${ColabEnvironment} enabled=${true}/>`:!state?html`<div class="page-loader">${error&&!auth?html`<${Empty} icon="link" title="还没有连上训练服务">${error}<br/>请确认训练台进程仍在运行，页面会自动重试。<//>`:html`<span class="spinner large"/><h2>正在连接训练台</h2><p>读取你的实验与计算环境…</p>`}</div>`:route==='workspace'?(selectedId?(current?html`<${RunView} state=${state} run=${current} onNew=${v=>setDrawer(v||{})} onAction=${action} busy=${busy} onSelect=${select} onCompare=${setCompare}/>`:html`<${Empty} title=${error?'这次实验暂时无法读取':'正在读取实验'}>${error||'马上就好…'}<//>`):html`<${Overview} state=${state} onNew=${v=>setDrawer(v||{})} onSelect=${select} onEnvironment=${()=>navigate('environment')} onActions=${()=>navigate('actions')}/>`):route==='actions'?html`<${ActionLab} state=${state} onNew=${v=>setDrawer(v||{})}/>`:route==='experiments'?html`<${Experiments} state=${state} onSelect=${select} onNew=${v=>setDrawer(v||{})} onCompare=${setCompare}/>`:route==='models'?html`<${Models} state=${state} onSelect=${select} onNew=${v=>setDrawer(v||{})}/>`:html`<${Environment} state=${state} onRefresh=${refreshEnvironment} busy=${busy==='environment'}/>`}</main></div>

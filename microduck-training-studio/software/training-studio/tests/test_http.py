@@ -9,8 +9,9 @@ from contextlib import ExitStack, contextmanager
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from training_studio.colab import ColabBridge
+from training_studio.colab import ColabBridge, ColabPool, parse_usage
 from training_studio.config import StudioError
 from training_studio.server import create_server, safe_file
 from training_studio.service import StudioService
@@ -202,6 +203,47 @@ class HttpTests(unittest.TestCase):
                 self.assertEqual([run["id"] for run in state["runs"]], [own])
                 self.assertEqual(self.request("GET", "/api/runs/" + other, headers=headers)[0], 404)
                 self.assertEqual(self.request("POST", "/api/runs", {}, headers)[0], 409)
+
+    def test_colab_add_worker_persists_and_usage_is_account_wide_cached(self):
+        workers = ColabPool(self.root, initial_workers=2)
+        self.addCleanup(workers.shutdown)
+        proxy = create_server(self.service, port=0, web_root=self.web, token="secret-token",
+                              colab_workers=workers)
+        thread = threading.Thread(target=proxy.serve_forever, daemon=True)
+        thread.start()
+        self.port = proxy.server_address[1]
+        try:
+            self.assertEqual(self.request("POST", "/api/colab/workers", {"gpu":"T4"})[0], 400)
+            self.assertEqual(self.request("POST", "/api/colab/workers", {}, {"X-Studio-Token": ""})[0], 401)
+            status, data, _ = self.request("POST", "/api/colab/workers", {})
+            self.assertEqual(status, 201)
+            self.assertEqual(json.loads(data), {"id":"3"})
+            listing = json.loads(self.request("GET", "/api/colab/workers")[1])
+            self.assertTrue(listing["can_add"])
+            self.assertEqual([worker["id"] for worker in listing["workers"]], ["1", "2", "3"])
+            self.assertEqual(listing["workers"][-1]["phase"], "idle")
+            restarted = ColabPool(self.root, initial_workers=2)
+            self.addCleanup(restarted.shutdown)
+            self.assertEqual(restarted.get("3").session, "microduck-studio-3")
+
+            output = "Current balance: 1,200.00 compute units\nUsage rate: 2.40/hr\nActive assignments: 2\n"
+            with patch.object(workers.get("1"), "_command", return_value=output) as cli:
+                first = json.loads(self.request("GET", "/api/colab/usage")[1])
+                other = json.loads(self.request("GET", "/api/colab/usage", headers={"X-Studio-Colab-Worker":"3"})[1])
+                self.assertEqual(first, other)
+                self.assertEqual(first["reading"]["balance"], 1200.00)
+                self.assertAlmostEqual(first["reading"]["remaining_hours"], 1200.00 / 2.40)
+                cli.assert_called_once()
+        finally:
+            proxy.shutdown()
+            proxy.server_close()
+            thread.join()
+
+    def test_usage_zero_rate_has_no_duration_and_unknown_output_is_rejected(self):
+        output = "Current balance: 1,200.00 compute units\nUsage rate: 0.00/hr\nActive assignments: 0\n"
+        self.assertIsNone(parse_usage(output)["remaining_hours"])
+        with self.assertRaises(ValueError):
+            parse_usage("not authorized")
 
     def test_invalid_profile_returns_json_instead_of_dropped_connection(self):
         status, body, _ = self.request("POST", "/api/runs", {"profile": {"schema": "microduck-studio-duck-profile/v1", "duck": {"label": 10 ** 1000}}})
