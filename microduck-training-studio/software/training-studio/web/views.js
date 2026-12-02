@@ -16,7 +16,7 @@ export function Models({state,onSelect,onNew}) {
   return html`<div class="page-enter"><div class="page-heading"><div><h1>模型与成果<span class="title-dot">.</span></h1><p>找到一次练习的成果，再决定继续训练、评估或导出。</p></div><${Badge}>${models.length} 个检查点<//></div>${!models.length?html`<section class="panel"><${Empty} icon="box" title="这里将收藏小鸭子的进步" action=${html`<button class="btn primary" onClick=${()=>onNew()}>开始一次训练<${Icon} name="arrow"/></button>`}>正式训练保存检查点后，可以在这里找到它们。<//></section>`:html`<div class="model-grid">${models.map(c=>html`<article class="panel model-card"><div class="model-cover"><${Icon} name="box" size=${48}/><span class="model-cover-step">${formatNumber(c.iteration,0)}<small>ITERATIONS</small></span><${Badge} tone=${c.run.mode==='demo'?'amber':'neutral'}>${c.run.mode==='demo'?'演示记录':'仿真模型'}<//></div><div class="model-card-content"><h3>${c.run.name}</h3><p>第 ${c.iteration} 轮 · ${recipeTitle(c.run,state.recipes)}</p>${c.run.skill&&html`<p class="model-skill-summary">${skillSummary(c.run.skill)}</p>`}<div class="model-evidence"><span><${Icon} name=${c.video_url?'check':'clock'} size=${14}/>${c.video_url?(c.run.mode==='demo'?'有演示回放':'已有评估回放'):'尚未评估'}</span><span>真机验证未记录</span></div><button class="btn full" onClick=${()=>onSelect(c.run.id)}>查看实验与成果<${Icon} name="arrow" size=${15}/></button></div></article>`)}</div>`}</div>`;
 }
 
-function ColabEnvironment({enabled}) {
+export function ColabEnvironment({enabled}) {
   const [status,setStatus]=useState(null),[gpu,setGpu]=useState('T4'),[error,setError]=useState(''),[pending,setPending]=useState(false);
   useEffect(()=>{
     if(!enabled)return;

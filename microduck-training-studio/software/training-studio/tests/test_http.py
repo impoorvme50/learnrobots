@@ -4,7 +4,8 @@ import hashlib
 import json
 import re
 import tempfile
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
 import threading
 import unittest
 from pathlib import Path
@@ -137,6 +138,70 @@ class HttpTests(unittest.TestCase):
             proxy.server_close()
             bridge.shutdown()
             thread.join()
+
+    def test_colab_workers_accept_concurrent_tasks_and_isolate_results(self):
+        def start(service, cleanup, **kwargs):
+            server = create_server(service, port=0, token="secret-token", **kwargs)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            cleanup.callback(thread.join)
+            cleanup.callback(server.server_close)
+            cleanup.callback(server.shutdown)
+            return server.server_address[1]
+
+        def forward_to(port):
+            @contextmanager
+            def forward(method, path, payload=None, byte_range=None):
+                connection = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+                headers = {"X-Studio-Token": "secret-token"}
+                if payload is not None:
+                    headers["Content-Type"] = "application/json"
+                try:
+                    connection.request(method, path, json.dumps(payload) if payload is not None else None, headers)
+                    yield connection.getresponse()
+                finally:
+                    connection.close()
+            return forward
+
+        with ExitStack() as cleanup:
+            workers = {}
+            for number in (1, 2):
+                bridge = ColabBridge(self.root, worker=number)
+                cleanup.callback(bridge.shutdown)
+                service = StudioService(self.root / f"state-{number}", self.root / f"engine-{number}",
+                                        demo=True, demo_interval=1)
+                cleanup.callback(service.shutdown)
+                bridge.forward = forward_to(start(service, cleanup))
+                bridge.selected = True
+                workers[str(number)] = bridge
+            self.assertEqual(workers["1"].session, "microduck-studio")
+            self.assertEqual(workers["2"].session, "microduck-studio-2")
+            self.assertNotEqual(workers["1"].directory, workers["2"].directory)
+            self.port = start(self.service, cleanup, colab_workers=workers, web_root=self.web)
+            self.assertEqual(self.request("GET", "/?worker=2")[0], 200)
+            self.assertEqual(self.request("GET", "/?worker=9")[0], 400)
+            self.assertEqual(self.request("GET", "/api/state", headers={"X-Studio-Colab-Worker": "9"})[0], 404)
+            pool = json.loads(self.request("GET", "/api/colab/workers")[1])
+            self.assertEqual([worker["id"] for worker in pool["workers"]], ["1", "2"])
+
+            def submit(worker, recipe):
+                headers = {"X-Studio-Colab-Worker": worker, "X-Studio-Backend": "colab"}
+                code, body, _ = self.request("POST", "/api/runs", {"recipe_id": recipe, "kind": "smoke"}, headers)
+                self.assertEqual(code, 201, body)
+                return headers, json.loads(body)["run"]["id"]
+
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                flat = executor.submit(submit, "1", "hd1910-flat")
+                rough = executor.submit(submit, "2", "hd1910-rough")
+                flat_headers, flat_id = flat.result()
+                rough_headers, rough_id = rough.result()
+
+            for headers, own, other in ((flat_headers, flat_id, rough_id), (rough_headers, rough_id, flat_id)):
+                state = json.loads(self.request("GET", "/api/state", headers=headers)[1])
+                self.assertEqual(state["active_run_id"], own)
+                self.assertEqual([run["id"] for run in state["runs"]], [own])
+                self.assertEqual(self.request("GET", "/api/runs/" + other, headers=headers)[0], 404)
+                self.assertEqual(self.request("POST", "/api/runs", {}, headers)[0], 409)
 
     def test_invalid_profile_returns_json_instead_of_dropped_connection(self):
         status, body, _ = self.request("POST", "/api/runs", {"profile": {"schema": "microduck-studio-duck-profile/v1", "duck": {"label": 10 ** 1000}}})

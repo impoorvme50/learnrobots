@@ -31,8 +31,11 @@ class _ForwardedHTTP(http.client.HTTPConnection):
 
 
 class ColabBridge:
-    def __init__(self, state_dir):
+    def __init__(self, state_dir, worker=1):
         self.directory = Path(state_dir).resolve() / "colab"
+        self.session = SESSION if worker == 1 else f"{SESSION}-{worker}"
+        if worker != 1:
+            self.directory /= f"worker-{worker}"
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.lock = threading.RLock()
         self.mutations = threading.Lock()
@@ -66,11 +69,11 @@ class ColabBridge:
         return result.stdout
 
     def _cli(self, verb, *args, timeout=90):
-        return self._command([*self._base_command(), verb, "-s", SESSION, *args], verb, timeout)
+        return self._command([*self._base_command(), verb, "-s", self.session, *args], verb, timeout)
 
     def _get_endpoint(self):
         status = self._cli("status")
-        match = re.search(r"^\[microduck-studio\]\s+([a-zA-Z0-9-]+)\s+\|", status, re.M)
+        match = re.search(rf"^\[{re.escape(self.session)}\]\s+([a-zA-Z0-9-]+)\s+\|", status, re.M)
         if match:
             return match[1]
         if "not found." in status:
@@ -136,7 +139,7 @@ class ColabBridge:
         if not identity.exists():
             subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(identity)],
                            stdin=subprocess.DEVNULL, check=True, timeout=10)
-        proxy = shlex.join([*self._base_command(), "ssh", "--proxy-mode", "-s", SESSION,
+        proxy = shlex.join([*self._base_command(), "ssh", "--proxy-mode", "-s", self.session,
                             "--gpu", accelerator, "-i", str(identity)])
         return ["ssh", "-F", "/dev/null", "-i", str(identity),
                 "-o", f"ProxyCommand={proxy}", "-o", f"HostKeyAlias={self.endpoint}",

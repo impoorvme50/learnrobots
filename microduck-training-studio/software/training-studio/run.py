@@ -25,19 +25,25 @@ def main():
     parser.add_argument("--training-root", type=Path, default=HERE.parent / "training")
     parser.add_argument("--token", default=os.environ.get("STUDIO_ACCESS_TOKEN"), help="非回环监听必填；API 使用 X-Studio-Token")
     parser.add_argument("--colab", action="store_true", help="在本机演示台启用已授权的 Google Colab CLI")
+    parser.add_argument("--colab-workers", type=int, default=2,
+                        help="工作台可连接的独立 Colab 运行时数量，连接时才申请 GPU（默认 2）")
     parser.add_argument("--open", action="store_true", help="在浏览器中打开界面")
     args = parser.parse_args()
     if not 0 <= args.port <= 65535:
         parser.error("端口必须在 0–65535 之间")
     if args.colab and (not args.demo or not is_loopback(args.host)):
         parser.error("--colab 仅支持回环地址上的本机工作台（--demo）。")
-    bridge = None
+    if args.colab_workers < 1:
+        parser.error("--colab-workers 至少为 1。")
+    workers = {}
     service = None
     server = None
     try:
         service = StudioService(args.state_dir, args.training_root, demo=args.demo)
-        bridge = ColabBridge(args.state_dir) if args.colab else None
-        server = create_server(service, args.host, args.port, token=args.token, colab=bridge)
+        if args.colab:
+            workers = {str(worker): ColabBridge(args.state_dir, worker)
+                       for worker in range(1, args.colab_workers + 1)}
+        server = create_server(service, args.host, args.port, token=args.token, colab_workers=workers)
         url_host = "127.0.0.1" if args.host == "0.0.0.0" else args.host
         url = f"http://{url_host}:{server.server_address[1]}"
         print(f"Microduck Training Studio · {'DEMO 合成演示' if args.demo else '真实训练'} · {url}", flush=True)
@@ -60,7 +66,7 @@ def main():
     finally:
         if server:
             server.server_close()
-        if bridge:
+        for bridge in workers.values():
             bridge.shutdown()
         if service:
             service.shutdown()

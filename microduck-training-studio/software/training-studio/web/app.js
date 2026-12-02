@@ -1,15 +1,44 @@
 import {html,render,useState,useEffect,useRef} from '/shared/vendor/preact-htm.module.js';
 import {Icon,Badge,Empty} from './ui.js';
-import {Overview,RunView,Experiments,Models,Environment,Compare} from './views.js';
+import {Overview,RunView,Experiments,Models,Environment,ColabEnvironment,Compare} from './views.js';
 import {NewRun} from './newrun.js';
 import {ActionLab} from './actionlab.js';
-import {request} from './client.js';
+import {request,colabWorker} from './client.js';
 
 const NAV=[{id:'workspace',icon:'grid',label:'训练工作台'},{id:'actions',icon:'balance',label:'动作实验室'},{id:'experiments',icon:'flask',label:'我的实验'},{id:'models',icon:'box',label:'模型与成果'},{id:'environment',icon:'chip',label:'计算环境'}];
 function locationState(){const p=location.hash.replace(/^#\/?/,'').split('/');if(p[0]==='runs'){try{return {route:'workspace',id:decodeURIComponent(p[1]||'')};}catch{return {route:'workspace',id:null};}}return {route:NAV.some(n=>n.id===p[0])?p[0]:'workspace',id:null};}
+function ColabWorkers({workers}) {
+  if(workers.length<2)return null;
+  const labels={idle:'待连接',connecting:'连接中',ready:'已连接',releasing:'释放中',error:'需重连'};
+  return html`<nav class="colab-workers" aria-label="Colab 运行时">
+    ${workers.map(worker=>{
+      const selected=worker.id===colabWorker;
+      const target=worker.phase==='ready'?'experiments':'environment';
+      const url='/?worker='+encodeURIComponent(worker.id)+'#/'+target;
+      return html`<a href=${url} aria-current=${selected?'true':undefined} key=${worker.id}>
+        <b>Colab ${worker.id}</b><span>${worker.phase==='ready'&&worker.gpu?worker.gpu:labels[worker.phase]}</span>
+      </a>`;
+    })}
+  </nav>`;
+}
+
 function App(){
   const initial=locationState(),[route,setRoute]=useState(initial.route),[selectedId,setSelectedId]=useState(initial.id),[state,setState]=useState(null),[detail,setDetail]=useState(null),[error,setError]=useState(''),[connected,setConnected]=useState(false),[drawer,setDrawer]=useState(null),[compare,setCompare]=useState(null),[busy,setBusy]=useState(''),[toast,setToast]=useState(null),[auth,setAuth]=useState(false),[access,setAccess]=useState(''),[authError,setAuthError]=useState('');
+  const [workers,setWorkers]=useState([]);
   const revision=useRef(0),lastGood=useRef(0),lastBackend=useRef(null);
+  useEffect(()=>{
+    let live=true,timer;
+    async function pollWorkers(){
+      try{
+        const data=await request('/api/colab/workers');
+        if(live){setWorkers(data.workers);timer=setTimeout(pollWorkers,4000);}
+      }catch(e){
+        if(live&&e.status!==404)timer=setTimeout(pollWorkers,4000);
+      }
+    }
+    pollWorkers();
+    return()=>{live=false;clearTimeout(timer);};
+  },[]);
   useEffect(()=>{if(drawer||compare)setToast(null);},[drawer,compare]);
   const navigate=(r,id=null)=>{location.hash=id?`/runs/${encodeURIComponent(id)}`:`/${r}`;setRoute(r);setSelectedId(id);};
   useEffect(()=>{const change=()=>{const s=locationState();setRoute(s.route);setSelectedId(s.id);};window.addEventListener('hashchange',change);return()=>window.removeEventListener('hashchange',change);},[]);
@@ -23,12 +52,13 @@ function App(){
   const authorize=async e=>{e.preventDefault();sessionStorage.setItem('microduck-training-token',access);try{await request('/api/state');setAuth(false);setAuthError('');setAccess('');}catch(e){setAuthError('访问令牌不正确，请核对启动训练台时设置的令牌。');}};
   const label=NAV.find(n=>n.id===route)?.label||'训练工作台',current=detail?.id===selectedId?detail:null;
   return html`<div class="app-shell">
-    <aside class="sidebar"><a class="brand" href="#/workspace" onClick=${()=>navigate('workspace')}><img src="/duck.svg" width="26" height="26" alt=""/><span>Studio<small>训练</small></span></a><nav aria-label="主导航">${NAV.map(n=>html`<button class=${'nav-item '+(route===n.id?'active':'')} aria-current=${route===n.id?'page':undefined} onClick=${()=>navigate(n.id)}><span>${n.label}</span>${n.id==='experiments'&&state?.runs?.length>0&&html`<span class="nav-count">${state.runs.length}</span>`}</button>`)}</nav><div class="sidebar-bottom"><div class="execution-host"><span class=${'host-light '+(connected?'online':'')}/><span><b>${state?.mode==='demo'?'本机演示服务':execution==='colab'?'Google Colab':'训练执行端'}</b><small>${connected?'已连接 · 任务独立运行':'正在连接服务…'}</small></span></div><a class="help-link" href="/guide.html" target="_blank" rel="noopener noreferrer">自定义动作训练指南<${Icon} name="file" size=${14}/></a><button class="help-link" onClick=${()=>navigate('environment')}>环境与使用说明<${Icon} name="chevron" size=${14}/></button></div></aside>
+    <aside class="sidebar"><a class="brand" href="#/workspace" onClick=${()=>navigate('workspace')}><img src="/duck.svg" width="26" height="26" alt=""/><span>Studio<small>训练</small></span></a><nav aria-label="主导航">${NAV.map(n=>html`<button class=${'nav-item '+(route===n.id?'active':'')} aria-current=${route===n.id?'page':undefined} onClick=${()=>navigate(n.id)}><span>${n.label}</span>${n.id==='experiments'&&state?.runs?.length>0&&html`<span class="nav-count">${state.runs.length}</span>`}</button>`)}</nav><div class="sidebar-bottom"><div class="execution-host"><span class=${'host-light '+(connected?'online':'')}/><span><b>${state?.mode==='demo'?'本机演示服务':execution==='colab'?(workers.length>1?'Google Colab '+colabWorker:'Google Colab'):'训练执行端'}</b><small>${connected?'已连接 · 任务独立运行':'正在连接服务…'}</small></span></div><a class="help-link" href="/guide.html" target="_blank" rel="noopener noreferrer">自定义动作训练指南<${Icon} name="file" size=${14}/></a><button class="help-link" onClick=${()=>navigate('environment')}>环境与使用说明<${Icon} name="chevron" size=${14}/></button></div></aside>
     <nav class="tabbar" aria-label="手机导航">${NAV.map(n=>html`<button class=${route===n.id?'active':''} aria-current=${route===n.id?'page':undefined} onClick=${()=>navigate(n.id)}>${n.label}</button>`)}</nav>
     <div class="main-shell"><header class="topbar"><div class="breadcrumb"><span>Microduck</span><span class="crumb-slash">/</span><b>${label}</b></div><div class="topbar-right"><span class=${'connection '+(connected?'':'offline')}><i/>${connected?'服务已连接':'连接中'}</span>${state&&html`<${Badge} tone=${state.mode==='demo'?'amber':'green'}>${state.mode==='demo'?'演示环境':execution==='colab'?'Colab GPU':'GPU 训练环境'}<//>`}</div></header>
+    <${ColabWorkers} workers=${workers}/>
     ${state?.mode==='demo'&&html`<div class="demo-banner"><span><${Icon} name="info" size=${16}/><b>正在体验演示模式</b><span class="demo-banner-detail">流程可操作 · 指标与动作均为示意 · 不执行 GPU 训练</span></span><button onClick=${()=>navigate('environment')}>连接真实训练环境<${Icon} name="arrow" size=${14}/></button></div>`}
     ${error&&state&&html`<div class="connection-banner" role="status"><${Icon} name="alert" size=${16}/>与服务的连接暂时中断，正在自动重连。${lastGood.current&&html`<span>页面保留上次收到的状态。</span>`}</div>`}
-    <main id="main-content">${!state?html`<div class="page-loader">${error&&!auth?html`<${Empty} icon="link" title="还没有连上训练服务">${error}<br/>请确认训练台进程仍在运行，页面会自动重试。<//>`:html`<span class="spinner large"/><h2>正在连接训练台</h2><p>读取你的实验与计算环境…</p>`}</div>`:route==='workspace'?(selectedId?(current?html`<${RunView} state=${state} run=${current} onNew=${v=>setDrawer(v||{})} onAction=${action} busy=${busy} onSelect=${select} onCompare=${setCompare}/>`:html`<${Empty} title=${error?'这次实验暂时无法读取':'正在读取实验'}>${error||'马上就好…'}<//>`):html`<${Overview} state=${state} onNew=${v=>setDrawer(v||{})} onSelect=${select} onEnvironment=${()=>navigate('environment')} onActions=${()=>navigate('actions')}/>`):route==='actions'?html`<${ActionLab} state=${state} onNew=${v=>setDrawer(v||{})}/>`:route==='experiments'?html`<${Experiments} state=${state} onSelect=${select} onNew=${v=>setDrawer(v||{})} onCompare=${setCompare}/>`:route==='models'?html`<${Models} state=${state} onSelect=${select} onNew=${v=>setDrawer(v||{})}/>`:html`<${Environment} state=${state} onRefresh=${refreshEnvironment} busy=${busy==='environment'}/>`}</main></div>
+    <main id="main-content">${!state&&route==='environment'&&workers.length?html`<${ColabEnvironment} enabled=${true}/>`:!state?html`<div class="page-loader">${error&&!auth?html`<${Empty} icon="link" title="还没有连上训练服务">${error}<br/>请确认训练台进程仍在运行，页面会自动重试。<//>`:html`<span class="spinner large"/><h2>正在连接训练台</h2><p>读取你的实验与计算环境…</p>`}</div>`:route==='workspace'?(selectedId?(current?html`<${RunView} state=${state} run=${current} onNew=${v=>setDrawer(v||{})} onAction=${action} busy=${busy} onSelect=${select} onCompare=${setCompare}/>`:html`<${Empty} title=${error?'这次实验暂时无法读取':'正在读取实验'}>${error||'马上就好…'}<//>`):html`<${Overview} state=${state} onNew=${v=>setDrawer(v||{})} onSelect=${select} onEnvironment=${()=>navigate('environment')} onActions=${()=>navigate('actions')}/>`):route==='actions'?html`<${ActionLab} state=${state} onNew=${v=>setDrawer(v||{})}/>`:route==='experiments'?html`<${Experiments} state=${state} onSelect=${select} onNew=${v=>setDrawer(v||{})} onCompare=${setCompare}/>`:route==='models'?html`<${Models} state=${state} onSelect=${select} onNew=${v=>setDrawer(v||{})}/>`:html`<${Environment} state=${state} onRefresh=${refreshEnvironment} busy=${busy==='environment'}/>`}</main></div>
     ${drawer&&state&&html`<${NewRun} state=${state} initial=${drawer} onClose=${()=>setDrawer(null)} onCreate=${create}/>`}${compare&&state&&html`<${Compare} state=${state} initial=${compare} onClose=${()=>setCompare(null)}/>`}
     ${toast&&html`<div class=${'toast '+(toast.error?'error':'')} role=${toast.error?'alert':'status'}><${Icon} name=${toast.error?'alert':'check'} size=${18}/><span>${toast.text}</span><button class="icon-button" aria-label="关闭提示" onClick=${()=>setToast(null)}><${Icon} name="close" size=${15}/></button></div>`}
     ${auth&&html`<div class="modal-backdrop"><form class="access-modal" onSubmit=${authorize}><img src="/duck.svg" width="44" height="44" alt=""/><h2>连接你的训练台</h2><p>输入启动服务时设置的访问令牌。</p><label class="field-label" for="access-token">访问令牌</label><input id="access-token" type="password" autocomplete="current-password" required value=${access} onInput=${e=>setAccess(e.target.value)} autofocus/>${authError&&html`<p role="alert" class="error-copy">${authError}</p>`}<button class="btn primary full" type="submit">连接训练台<${Icon} name="arrow"/></button><small class="muted">仅保存在当前浏览器会话中。</small></form></div>`}

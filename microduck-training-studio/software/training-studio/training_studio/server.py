@@ -39,8 +39,10 @@ class StudioHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
 
-def create_server(service, host="127.0.0.1", port=8093, *, web_root=None, shared_root=None, token=None, colab=None):
-    if colab is not None and not is_loopback(host):
+def create_server(service, host="127.0.0.1", port=8093, *, web_root=None, shared_root=None,
+                  token=None, colab=None, colab_workers=None):
+    workers = colab_workers if colab_workers is not None else ({"1": colab} if colab is not None else {})
+    if workers and not is_loopback(host):
         raise StudioError("Colab 连接入口仅支持回环监听。", 403)
     if not is_loopback(host) and not token:
         raise StudioError("非回环监听必须配置访问令牌（--token 或 STUDIO_ACCESS_TOKEN）。", 403)
@@ -167,7 +169,7 @@ def create_server(service, host="127.0.0.1", port=8093, *, web_root=None, shared
                         self.wfile.write(data)
                         remaining -= len(data)
 
-        def _colab_control(self, method):
+        def _colab_control(self, colab, method):
             if method in ("GET", "HEAD"):
                 return self._json(200, colab.status())
             if method == "POST":
@@ -181,7 +183,7 @@ def create_server(service, host="127.0.0.1", port=8093, *, web_root=None, shared
                     return self._json(202, colab.release())
             raise StudioError("不支持的 Colab 操作。", 400)
 
-        def _colab_mutation(self, path):
+        def _colab_mutation(self, colab, path):
             with colab.mutations:
                 status = colab.status()
                 backend = "colab" if status["selected"] else "local"
@@ -190,10 +192,10 @@ def create_server(service, host="127.0.0.1", port=8093, *, web_root=None, shared
                 if status["phase"] in ("connecting", "releasing"):
                     raise StudioError("正在切换执行环境，请稍后再提交。", 409)
                 if status["selected"]:
-                    return self._proxy_colab(path, "POST", self._payload())
+                    return self._proxy_colab(colab, path, "POST", self._payload())
                 return self._dispatch_local(path, "POST", True)
 
-        def _proxy_colab(self, path, method, payload=None):
+        def _proxy_colab(self, colab, path, method, payload=None):
             with colab.forward(method, self.path, payload, self.headers.get("Range")) as response:
                 if path == "/api/state" and method == "GET" and response.status == 200:
                     state = json.load(response)
@@ -212,7 +214,8 @@ def create_server(service, host="127.0.0.1", port=8093, *, web_root=None, shared
 
         def _dispatch(self):
             parsed = urlsplit(self.path)
-            if parsed.scheme or parsed.netloc or parsed.query:
+            worker_page = parsed.path == "/" and parsed.query.startswith("worker=") and parsed.query[7:] in workers
+            if parsed.scheme or parsed.netloc or (parsed.query and not worker_page):
                 raise StudioError("请求路径无效")
             path = unquote(parsed.path)
             if "\x00" in path:
@@ -220,20 +223,27 @@ def create_server(service, host="127.0.0.1", port=8093, *, web_root=None, shared
             api = path.startswith("/api/")
             self._check_request(api)
             method = self.command
-            if api and colab is not None:
+            if api and workers:
+                if path == "/api/colab/workers" and method in ("GET", "HEAD"):
+                    return self._json(200, {"workers": [{"id": worker, **bridge.status()}
+                                                        for worker, bridge in workers.items()]})
+                worker = self.headers.get("X-Studio-Colab-Worker", "1")
+                colab = workers.get(worker)
+                if colab is None:
+                    raise StudioError("未找到此 Colab 运行时。", 404)
                 if path == "/api/colab":
-                    return self._colab_control(method)
+                    return self._colab_control(colab, method)
                 if method == "POST":
-                    return self._colab_mutation(path)
+                    return self._colab_mutation(colab, path)
                 if colab.status()["selected"] and method in ("GET", "HEAD"):
-                    return self._proxy_colab(path, method)
+                    return self._proxy_colab(colab, path, method)
             return self._dispatch_local(path, method, api)
 
         def _dispatch_local(self, path, method, api):
             if method in ("GET", "HEAD"):
                 if path == "/api/state":
                     state = service.state()
-                    if colab is not None:
+                    if workers:
                         state["colab_enabled"] = True
                     return self._json(200, state)
                 if path == "/api/environment":

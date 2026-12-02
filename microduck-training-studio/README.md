@@ -19,6 +19,8 @@ colab usage
 
 浏览器打开 [本机工作台](http://127.0.0.1:8093/)。在「计算环境 → Google Colab」选好 GPU 并连接，回到「新建训练」提交任务。首次连接会在 Colab 运行时安装锁定的训练依赖。用完先导出成果，再在「计算环境」释放 GPU。
 
+顶部默认有 **Colab 1**、**Colab 2** 两个运行时入口，各自连接后可同时执行两个训练。同一个实验产生的检查点留在它所属的运行时。`./启动训练工作台.command --colab-workers 4` 可以增加到四个入口，实际可连接数量取决于 Colab。
+
 工作台也可直接以本机演示模式体验。完整操作见[工作台文档](software/training-studio/README.md)。Apple Silicon 上的 CPU 训练见 [MicroDuck 本地训练环境](../microduck-training/README.md)。
 
 ## 来源与验收

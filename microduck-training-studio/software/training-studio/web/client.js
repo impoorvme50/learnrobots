@@ -1,6 +1,8 @@
+export const colabWorker = new URLSearchParams(location.search).get("worker") || "1";
 export function token() { return sessionStorage.getItem('microduck-training-token')||''; }
 export async function request(path, {method='GET',body,blob=false,signal,backend}={}) {
   const headers={'Accept':blob?'*/*':'application/json'};
+  if(colabWorker!=='1') headers['X-Studio-Colab-Worker']=colabWorker;
   if(backend) headers['X-Studio-Backend']=backend;
   if(token()) headers['X-Studio-Token']=token();
   if(body!==undefined) headers['Content-Type']='application/json';
