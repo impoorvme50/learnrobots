@@ -1,0 +1,4 @@
+/.engine/
+/.venv/
+/logs/
+.DS_Store
