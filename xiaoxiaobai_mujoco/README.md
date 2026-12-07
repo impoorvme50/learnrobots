@@ -48,3 +48,15 @@ python -m mujoco.viewer --mjcf=models/xiaoxiaobai_measured_mass_v1/scene.xml
 模型已经在原本的本机环境中编译加载，总质量为 1.2076 kg。用户已确认窗口能显示机器人；未验证全新环境安装、策略控制或训练效果。
 
 .venv 不随仓库分发，各电脑应自行创建。此文件夹不包含强化学习训练工程。
+
+## SOP 和策略检查
+
+操作顺序、每步 AI 提示词和仓库清单见 docs 内的 Word 文档。策略文件来自上方作者仓库的 xiaoxiaobai/src/agents/walk_low_battery_1.onnx。
+
+macOS 下执行以下命令。默认暂停，空格运行，W 加速至 0.20 m/s，X 将运动命令归零，R 重置。
+
+```bash
+./.venv/bin/mjpython run_policy_bam_walk_v2.py
+```
+
+延迟对照的结果记在 SOP 中。窗口脚本使用无额外延迟的 BAM 基准。
